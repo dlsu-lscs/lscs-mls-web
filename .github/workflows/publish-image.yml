@@ -55,13 +55,17 @@ jobs:
             https://*) ;;
             *) echo "::error::NEXT_PUBLIC_API_URL must use https://"; exit 1 ;;
           esac
+          if ! printf '%s' "${API_URL}" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$'; then
+            echo "::error::NEXT_PUBLIC_API_URL contains disallowed characters"
+            exit 1
+          fi
           case "${API_URL}" in
             *localhost*|*127.0.0.1*) echo "::error::NEXT_PUBLIC_API_URL must not point to localhost"; exit 1 ;;
           esac
-          case "${CLIENT_ID}" in
-            *.apps.googleusercontent.com) ;;
-            *) echo "::error::NEXT_PUBLIC_GOOGLE_CLIENT_ID must end with .apps.googleusercontent.com"; exit 1 ;;
-          esac
+          if ! printf '%s' "${CLIENT_ID}" | grep -Eq '^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$'; then
+            echo "::error::NEXT_PUBLIC_GOOGLE_CLIENT_ID must match ^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$"
+            exit 1
+          fi
           SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-12)"
           IMAGE_REPO="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           IMAGE_TAG="${INPUT_ENV}-sha-${SHORT_SHA}"
@@ -85,8 +89,8 @@ jobs:
           CLIENT_ID: ${{ inputs.next_public_google_client_id }}
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint sh "${{ steps.meta.outputs.ref }}" -c \
-            "grep -rlF '${API_URL}' /app/.next/static/chunks/ >/dev/null && grep -rlF '${CLIENT_ID}' /app/.next/static/chunks/ >/dev/null"
+          docker run --rm -e API_URL -e CLIENT_ID --entrypoint sh "${{ steps.meta.outputs.ref }}" -c \
+            'grep -rlF -- "$API_URL" /app/.next/static/chunks/ >/dev/null && grep -rlF -- "$CLIENT_ID" /app/.next/static/chunks/ >/dev/null'
           echo "Verified NEXT_PUBLIC_* values compiled into client bundle."
 
       - name: Install Trivy v0.70.0 (SHA-256 verified)
