@@ -160,11 +160,14 @@ jobs:
           echo "node=${node_ver}"
 
           echo "=== HTTP route & stylesheet checks ==="
-          for route in / /login /mls-schedule /schedule; do
+          for route in / /login /schedule; do
             code="$(curl -sS -o /tmp/page.html -w '%{http_code}' "http://127.0.0.1:3000${route}")"
             echo "GET ${route} -> HTTP ${code}"
             test "${code}" = "200"
           done
+          redir_info="$(curl -sS -o /dev/null -w '%{http_code}|%{redirect_url}' "http://127.0.0.1:3000/mls-schedule")"
+          echo "GET /mls-schedule -> ${redir_info}"
+          test "${redir_info}" = "307|http://127.0.0.1:3000/"
           css_path="$(curl -fsS http://127.0.0.1:3000/ | grep -oE '/_next/static/css/[^"]+\.css' | head -n 1 || true)"
           echo "css_path=${css_path}"
           test -n "${css_path}"
