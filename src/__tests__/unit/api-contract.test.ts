@@ -63,7 +63,7 @@ describe('api-v2 frontend contract', () => {
   it('sends Bearer token from cookie to POST /users/:id/courses and DELETE /users/:uid/courses/:cid', async () => {
     Cookies.set('token', 'test-jwt-123');
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ message: 'ok' }), { status: 200 }));
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ message: 'ok' }), { status: 200 }));
 
     await addSelectedCourse(9, 42);
     expect(fetchMock).toHaveBeenCalledWith(
@@ -93,8 +93,8 @@ describe('api-v2 frontend contract', () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async () => new Response(JSON.stringify(['Manila']), { status: 200 }));
 
-    expect(await getCampuses()).toEqual(['Manila']);
-    expect(await getTerms()).toEqual(['Manila']);
+    expect(await getCampuses()).toEqual([{ campusNo: 1, name: 'Manila' }]);
+    expect(await getTerms()).toEqual([{ sessionId: 1, name: 'Manila' }]);
     expect(await getCourseList()).toEqual(['Manila']);
 
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));

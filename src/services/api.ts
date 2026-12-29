@@ -125,12 +125,24 @@ export async function removeSelectedCourse(uid: number, courseId: number): Promi
   return apiFetch<{ message: string }>(`/users/${uid}/courses/${courseId}`, { method: 'DELETE' });
 }
 
-export async function getCampuses(): Promise<string[]> {
-  return apiFetch<string[]>('/courses/campuses');
+export interface ApiCampus {
+  campusNo: number;
+  name: string;
 }
 
-export async function getTerms(): Promise<string[]> {
-  return apiFetch<string[]>('/courses/terms');
+export interface ApiTerm {
+  sessionId: number;
+  name: string;
+}
+
+export async function getCampuses(): Promise<ApiCampus[]> {
+  const names = await apiFetch<string[]>('/courses/campuses');
+  return names.map((name, idx) => ({ campusNo: idx + 1, name }));
+}
+
+export async function getTerms(): Promise<ApiTerm[]> {
+  const names = await apiFetch<string[]>('/courses/terms');
+  return names.map((name, idx) => ({ sessionId: idx + 1, name }));
 }
 
 export async function getCourseList(): Promise<string[]> {
