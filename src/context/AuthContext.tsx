@@ -82,15 +82,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 2. Decode the JWT our backend signed
     const decoded = jwtDecode<BackendJwtPayload>(jwt);
 
-    // 3. Enforce DLSU-only emails
-    if (!decoded.email?.endsWith('@dlsu.edu.ph')) {
+    // 3. Enforce DLSU-only emails (defense in depth; server enforces authoritatively)
+    if (!decoded.email?.trim().toLowerCase().endsWith('@dlsu.edu.ph')) {
+      Cookies.remove('token');
       throw new Error(
         'Please choose your DLSU email (@dlsu.edu.ph) to sign in.',
       );
     }
 
-    // 4. Persist token
-    Cookies.set('token', jwt, { expires: 7 });
+    // 4. Persist token in cookie (read by src/services/api.ts)
+    Cookies.set('token', jwt, {
+      expires: 7,
+      sameSite: 'lax',
+      secure: typeof window !== 'undefined' && window.location.protocol === 'https:',
+    });
 
     // 5. Build user object using the BACKEND field names (givenName, not given_name)
     const userData: AuthUser = {

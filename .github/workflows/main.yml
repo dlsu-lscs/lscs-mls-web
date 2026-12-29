@@ -50,9 +50,10 @@ jobs:
           test_count=$(find src -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' \) | wc -l)
           echo "Discovered ${test_count} test file(s)."
           if [ "${test_count}" -eq 0 ]; then
-            echo "::notice::No unit/component test files exist yet in src/ (only .gitkeep placeholders)."
+            echo "::error::Expected automated unit/component test files in src/"
+            exit 1
           fi
-          npx --no-install vitest run --passWithNoTests
+          npx --no-install vitest run
 
       - name: Build Next.js app
         run: npm run build

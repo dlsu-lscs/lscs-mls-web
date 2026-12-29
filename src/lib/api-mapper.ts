@@ -37,13 +37,13 @@ export function mapApiCourses(rows: ApiCourseRow[]): Course[] {
     const professor = row.timeslots?.find((ts) => ts.instructor)?.instructor ?? '';
 
     return {
-      id: String(row.id),
-      classNumber: String(row.id),
+      id: String(row.cid),
+      classNumber: String(row.cid),
       code: row.courseName,
       section: row.section ?? '',
       professor,
       modality: row.modality === 'Fully Online' ? 'Fully Online' : 'Hybrid',
-      remarks: row.modality ?? '',
+      remarks: row.remarks ?? row.modality ?? '',
       enrolled: row.status?.enrolled ?? 0,
       capacity: row.status?.enrollCap ?? 0,
       meetings,

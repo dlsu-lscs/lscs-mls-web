@@ -85,11 +85,10 @@ export default function CourseFinderWorkspace() {
   const inputRef = useRef<HTMLInputElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
-  // Reload course list whenever campus or term changes
+  // Load course list for autocomplete
   useEffect(() => {
-    if (campusNo === null || sessionId === null) return;
-    getCourseList(campusNo, sessionId)
-      .then((items) => setAllCourseNames(items.map((i) => i.name).sort()))
+    getCourseList()
+      .then((items) => setAllCourseNames([...items].sort()))
       .catch(() => {});
   }, [campusNo, sessionId]);
 
