@@ -1,8 +1,10 @@
+import Cookies from 'js-cookie';
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 function getToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem('token');
+  return Cookies.get('token') ?? null;
 }
 
 function authHeaders(): Record<string, string> {
@@ -16,7 +18,7 @@ function authHeaders(): Record<string, string> {
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { ...authHeaders(), ...(init?.headers as Record<string, string> ?? {}) },
+    headers: { ...authHeaders(), ...((init?.headers as Record<string, string>) ?? {}) },
   });
 
   if (!res.ok) {
@@ -30,11 +32,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 interface AuthResponse {
   jwtString: string;
   user: {
-    email: string;
-    givenName: string;
-    familyName: string;
+    id: number;
+    email?: string;
+    givenName?: string;
+    familyName?: string;
     userId: string;
-    pictureUrl: string;
+    pictureUrl?: string;
   };
 }
 
@@ -47,28 +50,28 @@ export async function loginWithGoogle(accessToken: string): Promise<string> {
 }
 
 export interface ApiTimeslot {
-  id: number;
+  tid: number;
   day: string;
   time: string;
-  room: string;
-  instructor: string;
-  courseId?: number;
+  room: string | null;
+  instructor: string | null;
 }
 
 export interface ApiCourseStatus {
-  id: number;
-  enrollCap: number;
-  enrolled: number;
-  courseId?: number;
+  eid: number;
+  enrollCap: number | null;
+  enrolled: number | null;
 }
 
 export interface ApiCourseRow {
-  id: number;
+  cid: number;
   courseName: string;
   section: string;
+  remarks: string | null;
   modality: string | null;
   term: string | null;
-  status: ApiCourseStatus;
+  campus: string | null;
+  status: ApiCourseStatus | null;
   timeslots: ApiTimeslot[];
 }
 
@@ -76,10 +79,15 @@ export async function getCoursesByName(courseName: string): Promise<ApiCourseRow
   return apiFetch<ApiCourseRow[]>(`/courses/search/${encodeURIComponent(courseName.toUpperCase())}`);
 }
 
-export async function triggerCourseFetch(part: number, term: number): Promise<void> {
-  return apiFetch<void>('/courses/fetch', {
+export async function triggerCourseFetch(
+  campus: number,
+  part: number,
+  term: number,
+  course = '',
+): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/courses/fetch', {
     method: 'POST',
-    body: JSON.stringify({ part, term }),
+    body: JSON.stringify({ campus, part, term, course }),
   });
 }
 
@@ -88,54 +96,38 @@ export interface ApiSelectedCourse {
   courseName: string;
   section: string;
   modality: string | null;
-  enrollCap?: number;
-  enrolled?: number;
+  enrollCap?: number | null;
+  enrolled?: number | null;
   timeslots: ApiTimeslot[];
 }
 
-// Raw shape returned by GET /users/:id/courses — a course row with nested
-// enrollment status and timeslots, not the flat shape the UI wants.
-interface RawUserSelectedCourse {
-  id: number;
-  courseName: string;
-  section: string;
-  modality: string | null;
-  status?: { enrollCap: number; enrolled: number };
-  timeslots?: ApiTimeslot[];
+export async function fetchSelectedCourseRows(uid: number): Promise<ApiCourseRow[]> {
+  return apiFetch<ApiCourseRow[]>(`/users/${uid}/courses`);
 }
 
 export async function getUserSelectedCourses(uid: number): Promise<ApiSelectedCourse[]> {
-  const rows = await apiFetch<RawUserSelectedCourse[]>(`/users/${uid}/courses`);
+  const rows = await fetchSelectedCourseRows(uid);
   return rows.map((row) => ({
-    courseId: row.id,
+    courseId: row.cid,
     courseName: row.courseName,
     section: row.section,
     modality: row.modality,
-    enrollCap: row.status?.enrollCap,
-    enrolled: row.status?.enrolled,
+    enrollCap: row.status?.enrollCap ?? null,
+    enrolled: row.status?.enrolled ?? null,
     timeslots: row.timeslots ?? [],
   }));
 }
 
-export interface ApiCreatedSelectedCourse {
-  id: number;
-  courseId: number;
-  userId: number;
-}
-
-export async function addSelectedCourse(uid: number, courseId: number): Promise<ApiCreatedSelectedCourse> {
-  // Backend route is POST /users/courses (userId comes from the body, not the path).
-  return apiFetch<ApiCreatedSelectedCourse>('/users/courses', {
+export async function addSelectedCourse(uid: number, courseId: number): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>(`/users/${uid}/courses`, {
     method: 'POST',
-    body: JSON.stringify({ courseId, userId: uid }),
+    body: JSON.stringify({ courseId }),
   });
 }
 
-export async function removeSelectedCourse(uid: number, courseId: number): Promise<void> {
-  return apiFetch<void>(`/users/${uid}/courses/${courseId}`, { method: 'DELETE' });
+export async function removeSelectedCourse(uid: number, courseId: number): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>(`/users/${uid}/courses/${courseId}`, { method: 'DELETE' });
 }
-
-// New endpoints 
 
 export interface ApiCampus {
   campusNo: number;
@@ -147,19 +139,16 @@ export interface ApiTerm {
   name: string;
 }
 
-export interface ApiCourseListItem {
-  courseId: number;
-  name: string;
-}
-
 export async function getCampuses(): Promise<ApiCampus[]> {
-  return apiFetch<ApiCampus[]>('/campuses');
+  const names = await apiFetch<string[]>('/courses/campuses');
+  return names.map((name, idx) => ({ campusNo: idx + 1, name }));
 }
 
 export async function getTerms(): Promise<ApiTerm[]> {
-  return apiFetch<ApiTerm[]>('/terms');
+  const names = await apiFetch<string[]>('/courses/terms');
+  return names.map((name, idx) => ({ sessionId: idx + 1, name }));
 }
 
-export async function getCourseList(campusNo: number, sessionId: number): Promise<ApiCourseListItem[]> {
-  return apiFetch<ApiCourseListItem[]>(`/courses/list?campusNo=${campusNo}&sessionId=${sessionId}`);
+export async function getCourseList(): Promise<string[]> {
+  return apiFetch<string[]>('/courses/list');
 }

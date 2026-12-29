@@ -1,0 +1,136 @@
+---
+name: Publish immutable web image (GHCR)
+
+# Manual-only publishing workflow. Does NOT run on push/PR and NEVER deploys.
+# Publishes ONLY immutable commit-tagged images (never `latest`) after bundle checks & Trivy pass.
+# Remember: NEXT_PUBLIC_* values are baked at Docker build time (one image per environment).
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target nonproduction environment (dev or staging)'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+      next_public_api_url:
+        description: 'Public HTTPS base URL of the matching api-v2 environment'
+        required: true
+        type: string
+      next_public_google_client_id:
+        description: 'Public Google OAuth Web Client ID (*.apps.googleusercontent.com)'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Build, verify, scan & publish immutable web image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs and compute immutable image reference
+        id: meta
+        env:
+          INPUT_ENV: ${{ inputs.environment }}
+          API_URL: ${{ inputs.next_public_api_url }}
+          CLIENT_ID: ${{ inputs.next_public_google_client_id }}
+        run: |
+          set -euo pipefail
+          case "${INPUT_ENV}" in
+            dev|staging) ;;
+            *) echo "::error::Only dev or staging nonproduction labels are allowed."; exit 1 ;;
+          esac
+          case "${API_URL}" in
+            https://*) ;;
+            *) echo "::error::NEXT_PUBLIC_API_URL must use https://"; exit 1 ;;
+          esac
+          if ! printf '%s' "${API_URL}" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$'; then
+            echo "::error::NEXT_PUBLIC_API_URL contains disallowed characters"
+            exit 1
+          fi
+          case "${API_URL}" in
+            *localhost*|*127.0.0.1*) echo "::error::NEXT_PUBLIC_API_URL must not point to localhost"; exit 1 ;;
+          esac
+          if ! printf '%s' "${CLIENT_ID}" | grep -Eq '^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$'; then
+            echo "::error::NEXT_PUBLIC_GOOGLE_CLIENT_ID must match ^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$"
+            exit 1
+          fi
+          SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-12)"
+          IMAGE_REPO="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_TAG="${INPUT_ENV}-sha-${SHORT_SHA}"
+          echo "repo=${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "ref=${IMAGE_REPO}:${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build hardened web image with environment-specific public config
+        env:
+          API_URL: ${{ inputs.next_public_api_url }}
+          CLIENT_ID: ${{ inputs.next_public_google_client_id }}
+        run: |
+          docker build \
+            --build-arg "NEXT_PUBLIC_API_URL=${API_URL}" \
+            --build-arg "NEXT_PUBLIC_GOOGLE_CLIENT_ID=${CLIENT_ID}" \
+            -t "${{ steps.meta.outputs.ref }}" .
+
+      - name: Verify compiled client bundle matches build-time env inputs
+        env:
+          API_URL: ${{ inputs.next_public_api_url }}
+          CLIENT_ID: ${{ inputs.next_public_google_client_id }}
+        run: |
+          set -euo pipefail
+          docker run --rm -e API_URL -e CLIENT_ID --entrypoint sh "${{ steps.meta.outputs.ref }}" -c \
+            'grep -rlF -- "$API_URL" /app/.next/static/chunks/ >/dev/null && grep -rlF -- "$CLIENT_ID" /app/.next/static/chunks/ >/dev/null'
+          echo "Verified NEXT_PUBLIC_* values compiled into client bundle."
+
+      - name: Install Trivy v0.70.0 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-64bit.tar.gz"
+          echo "8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9  /tmp/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          chmod +x /tmp/trivy
+
+      - name: Gate publish on Trivy scan (HIGH,CRITICAL)
+        run: /tmp/trivy image --severity HIGH,CRITICAL --exit-code 1 --no-progress "${{ steps.meta.outputs.ref }}"
+
+      - name: Log in to GHCR (built-in Docker CLI, least privilege)
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Push immutable tag and verify remote digest
+        run: |
+          set -euo pipefail
+          REF="${{ steps.meta.outputs.ref }}"
+          REPO="${{ steps.meta.outputs.repo }}"
+          docker push "${REF}"
+          DIGEST="$(docker buildx imagetools inspect "${REF}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          test -n "${DIGEST}"
+          IMMUTABLE="${REPO}@${DIGEST}"
+          docker buildx imagetools inspect "${IMMUTABLE}" >/dev/null
+          {
+            echo "### Published MLS Web Artifact"
+            echo "- **Source commit:** \`${GITHUB_SHA}\`"
+            echo "- **Environment:** \`${{ inputs.environment }}\`"
+            echo "- **Tag:** \`${REF}\`"
+            echo "- **Immutable digest ref:** \`${IMMUTABLE}\`"
+            echo ""
+            echo "Deploy ONLY the immutable \`@sha256:\` reference above — never \`latest\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "Verified immutable artifact: ${IMMUTABLE}"
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io >/dev/null 2>&1 || true

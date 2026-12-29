@@ -50,9 +50,10 @@ jobs:
           test_count=$(find src -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' \) | wc -l)
           echo "Discovered ${test_count} test file(s)."
           if [ "${test_count}" -eq 0 ]; then
-            echo "::notice::No unit/component test files exist yet in src/ (only .gitkeep placeholders)."
+            echo "::error::Expected automated unit/component test files in src/"
+            exit 1
           fi
-          npx --no-install vitest run --passWithNoTests
+          npx --no-install vitest run
 
       - name: Build Next.js app
         run: npm run build
@@ -94,8 +95,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build hardened production image
-        run: docker build -t lscs-mls-web:ci .
+      - name: Build hardened production image (with public build-time env)
+        run: |
+          docker build \
+            --build-arg NEXT_PUBLIC_API_URL="https://mls-api-ci.dlsu-lscs.org" \
+            --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-public-google-client.apps.googleusercontent.com" \
+            -t lscs-mls-web:ci .
 
       - name: Verify non-root runtime, routes, and 5 health probe cycles
         run: |
@@ -180,6 +185,15 @@ jobs:
           not_found_code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:3000/does-not-exist")"
           echo "GET /does-not-exist -> HTTP ${not_found_code}"
           test "${not_found_code}" = "404"
+
+          echo "=== Verify compiled NEXT_PUBLIC_* values in client bundle ==="
+          docker exec lscs-mls-web-ci sh -c 'grep -rl "https://mls-api-ci.dlsu-lscs.org" /app/.next/static/chunks/ >/dev/null'
+          docker exec lscs-mls-web-ci sh -c 'grep -rl "ci-public-google-client.apps.googleusercontent.com" /app/.next/static/chunks/ >/dev/null'
+          if docker exec lscs-mls-web-ci sh -c 'grep -rq "http://localhost:3000" /app/.next/static/chunks/'; then
+            echo "::error::Unexpected default localhost:3000 API URL remained in compiled client bundle"
+            exit 1
+          fi
+          echo "Verified both NEXT_PUBLIC_* build-time values are compiled into .next/static/chunks/."
 
       - name: Install Trivy v0.70.0 (SHA-256 verified)
         run: |

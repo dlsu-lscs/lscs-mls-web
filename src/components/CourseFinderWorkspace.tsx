@@ -67,7 +67,7 @@ function checkConflict(candidate: Course, selected: Course[]): ConflictResult {
 export default function CourseFinderWorkspace() {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const { selectedCourses, addCourse, removeCourse, hasCourse, campusNo, sessionId } = useSchedule();
+  const { selectedCourses, addCourse, removeCourse, hasCourse, scheduleError, campusNo, sessionId } = useSchedule();
 
   const [courseNameInput, setCourseNameInput] = useState('');
   const [submittedName, setSubmittedName] = useState('');
@@ -85,11 +85,10 @@ export default function CourseFinderWorkspace() {
   const inputRef = useRef<HTMLInputElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
-  // Reload course list whenever campus or term changes
+  // Load course list for autocomplete
   useEffect(() => {
-    if (campusNo === null || sessionId === null) return;
-    getCourseList(campusNo, sessionId)
-      .then((items) => setAllCourseNames(items.map((i) => i.name).sort()))
+    getCourseList()
+      .then((items) => setAllCourseNames([...items].sort()))
       .catch(() => {});
   }, [campusNo, sessionId]);
 
@@ -181,10 +180,24 @@ export default function CourseFinderWorkspace() {
     }
   }
 
-  function handleConfirmPick() {
+  async function handleConfirmPick() {
     if (!pendingCourse || conflictError) return;
-    addCourse(pendingCourse);
-    setPendingCourse(null);
+    try {
+      await addCourse(pendingCourse);
+      setPendingCourse(null);
+      setConflictError(null);
+    } catch (err: unknown) {
+      setConflictError(err instanceof Error ? err.message : 'Failed to save course.');
+    }
+  }
+
+  async function handleRemoveCourse(courseId: string) {
+    setFetchError(null);
+    try {
+      await removeCourse(courseId);
+    } catch (err: unknown) {
+      setFetchError(err instanceof Error ? err.message : 'Failed to remove course.');
+    }
   }
 
   // ── Guard ────────────────────────────────────────────────────────────────
@@ -304,7 +317,9 @@ export default function CourseFinderWorkspace() {
                   </button>
                 </div>
 
-                {fetchError && <p className="text-sm text-red-600 font-medium">⚠ {fetchError}</p>}
+                {(fetchError || scheduleError) && (
+                  <p className="text-sm text-red-600 font-medium">⚠ {fetchError ?? scheduleError}</p>
+                )}
 
                 {/* Filter row — shown after results load */}
                 {courses.length > 0 && (
@@ -416,7 +431,7 @@ export default function CourseFinderWorkspace() {
                               {isSelected ? (
                                 <button
                                   type="button"
-                                  onClick={() => removeCourse(course.id)}
+                                  onClick={() => void handleRemoveCourse(course.id)}
                                   className="rounded-lg px-3 py-1.5 text-xs font-semibold bg-red-100 text-red-600 hover:bg-red-200 transition"
                                 >
                                   Remove
@@ -476,7 +491,7 @@ export default function CourseFinderWorkspace() {
                       <div key={course.id} className={`relative rounded-lg border p-2 ${theme.block}`}>
                         <button
                           type="button"
-                          onClick={() => removeCourse(course.id)}
+                          onClick={() => void handleRemoveCourse(course.id)}
                           aria-label={`Remove ${course.code}-${course.section}`}
                           className="absolute right-1 top-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-100 text-[13px] font-bold leading-none text-red-600 hover:bg-red-200 transition"
                         >
