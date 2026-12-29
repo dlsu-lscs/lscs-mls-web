@@ -101,8 +101,12 @@ export interface ApiSelectedCourse {
   timeslots: ApiTimeslot[];
 }
 
+export async function fetchSelectedCourseRows(uid: number): Promise<ApiCourseRow[]> {
+  return apiFetch<ApiCourseRow[]>(`/users/${uid}/courses`);
+}
+
 export async function getUserSelectedCourses(uid: number): Promise<ApiSelectedCourse[]> {
-  const rows = await apiFetch<ApiCourseRow[]>(`/users/${uid}/courses`);
+  const rows = await fetchSelectedCourseRows(uid);
   return rows.map((row) => ({
     courseId: row.cid,
     courseName: row.courseName,

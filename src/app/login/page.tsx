@@ -13,6 +13,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hd?: string;
             callback: (response: { access_token: string }) => void;
             error_callback: (error: { type: string; message?: string }) => void;
           }) => { requestAccessToken: () => void };
@@ -91,7 +92,8 @@ export default function LoginPage() {
 
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
-        scope: 'email profile',
+        scope: 'openid email profile',
+        hd: 'dlsu.edu.ph',
         callback: handleGoogleResponse,
         error_callback: handleAuthErrors
       });

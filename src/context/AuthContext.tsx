@@ -60,15 +60,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Rehydrate from localstorage on mount
+  // Rehydrate from cookie + localStorage on mount, clearing expired/missing sessions.
   useEffect(() => {
     try {
+      const token = Cookies.get('token');
       const saved = localStorage.getItem('user');
-      if (saved) {
-        setUser(JSON.parse(saved));
+      if (!token || !saved) {
+        localStorage.removeItem('user');
+        localStorage.removeItem('schedule:selectedCourses');
+        Cookies.remove('token');
+        return;
       }
+
+      const decoded = jwtDecode<BackendJwtPayload>(token);
+      const isExpired = typeof decoded.exp === 'number' && decoded.exp * 1000 <= Date.now();
+      const email = decoded.email?.trim().toLowerCase() ?? '';
+      if (isExpired || !email.endsWith('@dlsu.edu.ph')) {
+        localStorage.removeItem('user');
+        localStorage.removeItem('schedule:selectedCourses');
+        Cookies.remove('token');
+        return;
+      }
+
+      setUser(JSON.parse(saved));
     } catch {
       localStorage.removeItem('user');
+      localStorage.removeItem('schedule:selectedCourses');
       Cookies.remove('token');
     } finally {
       setLoading(false);
@@ -112,6 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     Cookies.remove('token');
     localStorage.removeItem('user');
+    localStorage.removeItem('schedule:selectedCourses');
     setUser(null);
     window.location.href = '/login';
   }, []);
