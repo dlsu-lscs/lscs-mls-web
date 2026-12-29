@@ -1,0 +1,14 @@
+.git
+.github
+.next
+node_modules
+coverage
+cypress
+.env
+.env.*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tsbuildinfo
+*.log

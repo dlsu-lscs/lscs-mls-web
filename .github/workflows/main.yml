@@ -3,34 +3,189 @@ name: CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
   pull_request:
-    branches: [main]
+    branches: [dev, main]
+
+permissions: {}
 
 jobs:
-  build:
+  app-checks:
+    name: Lint, build, tests & audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CYPRESS_INSTALL_BINARY: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
 
     steps:
-      - uses: actions/checkout@v3
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Verify scoped PostCSS override
+        run: |
+          npm ls postcss --all
+          node -e "const fs = require('fs'); const nested = './node_modules/next/node_modules/postcss/package.json'; const target = fs.existsSync(nested) ? nested : './node_modules/postcss/package.json'; const v = require(target).version; if (v !== '8.5.35') { console.error('Unexpected postcss version at', target, ':', v); process.exit(1); } console.log('Resolved postcss for next:', target, v);"
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Run linting
         run: npm run lint
 
-      - name: Run formatting with prettier
-        run: npx prettier --write .
+      - name: Run automated unit tests (Vitest)
+        run: |
+          test_count=$(find src -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' \) | wc -l)
+          echo "Discovered ${test_count} test file(s)."
+          if [ "${test_count}" -eq 0 ]; then
+            echo "::notice::No unit/component test files exist yet in src/ (only .gitkeep placeholders)."
+          fi
+          npx --no-install vitest run --passWithNoTests
 
-      # - name: Run tests
-      #   run: npm test
-
-      - name: Build
+      - name: Build Next.js app
         run: npm run build
+
+  secret-scan:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Gitleaks v8.30.1 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          chmod +x /tmp/gitleaks
+
+      - name: Scan repository git history
+        run: /tmp/gitleaks git --redact --exit-code 1 .
+
+  container-verify:
+    name: Container build, runtime & Trivy scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build hardened production image
+        run: docker build -t lscs-mls-web:ci .
+
+      - name: Verify non-root runtime, routes, and 5 health probe cycles
+        run: |
+          set -euo pipefail
+          cleanup() { docker rm -f lscs-mls-web-ci >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name lscs-mls-web-ci \
+            -p 127.0.0.1:3000:3000 \
+            --health-interval=3s \
+            --health-timeout=3s \
+            --health-start-period=2s \
+            --health-retries=3 \
+            lscs-mls-web:ci
+
+          echo "=== Waiting for 5 consecutive successful health probes ==="
+          probes_ok=0
+          for attempt in $(seq 1 30); do
+            state="$(docker inspect --format '{{.State.Health.Status}}|{{.RestartCount}}|{{len .State.Health.Log}}' lscs-mls-web-ci)"
+            status="${state%%|*}"
+            rest="${state#*|}"
+            restarts="${rest%%|*}"
+            log_len="${rest#*|}"
+            echo "attempt=${attempt} status=${status} restarts=${restarts} log_len=${log_len}"
+            if [ "${restarts}" != "0" ]; then
+              echo "::error::Container restarted (${restarts})"
+              docker logs lscs-mls-web-ci || true
+              exit 1
+            fi
+            if [ "${status}" = "healthy" ] && [ "${log_len}" -ge 5 ]; then
+              fail_count="$(docker inspect --format '{{range .State.Health.Log}}{{.ExitCode}}{{"\n"}}{{end}}' lscs-mls-web-ci | awk 'NF && $0 != "0" {c++} END {print c+0}')"
+              if [ "${fail_count}" = "0" ]; then
+                probes_ok=1
+                break
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "${probes_ok}" != "1" ]; then
+            echo "::error::Did not observe 5 consecutive healthy probes without restarts"
+            docker inspect --format '{{json .State.Health}}' lscs-mls-web-ci || true
+            docker logs lscs-mls-web-ci || true
+            exit 1
+          fi
+
+          echo "=== Health check summary ==="
+          docker inspect --format 'status={{.State.Status}} health={{.State.Health.Status}} restarts={{.RestartCount}} probes={{len .State.Health.Log}}' lscs-mls-web-ci
+          docker inspect --format '{{range .State.Health.Log}}exit={{.ExitCode}} start={{.Start}} end={{.End}}{{"\n"}}{{end}}' lscs-mls-web-ci
+
+          echo "=== Non-root & runtime hardening checks ==="
+          uid_out="$(docker exec lscs-mls-web-ci id)"
+          echo "id=${uid_out}"
+          case "${uid_out}" in
+            "uid=1000(node)"*) ;;
+            *) echo "::error::Expected uid=1000(node), got: ${uid_out}"; exit 1 ;;
+          esac
+          docker exec lscs-mls-web-ci sh -c 'test ! -e /usr/local/lib/node_modules/npm && test ! -e /usr/local/lib/node_modules/corepack'
+          docker exec lscs-mls-web-ci sh -c 'apk list -I busybox busybox-binsh ssl_client'
+          node_ver="$(docker exec lscs-mls-web-ci node -v)"
+          echo "node=${node_ver}"
+
+          echo "=== HTTP route & stylesheet checks ==="
+          for route in / /login /mls-schedule /schedule; do
+            code="$(curl -sS -o /tmp/page.html -w '%{http_code}' "http://127.0.0.1:3000${route}")"
+            echo "GET ${route} -> HTTP ${code}"
+            test "${code}" = "200"
+          done
+          css_path="$(curl -fsS http://127.0.0.1:3000/ | grep -oE '/_next/static/css/[^"]+\.css' | head -n 1 || true)"
+          echo "css_path=${css_path}"
+          test -n "${css_path}"
+          css_code="$(curl -sS -o /tmp/app.css -w '%{http_code}' "http://127.0.0.1:3000${css_path}")"
+          css_bytes="$(wc -c < /tmp/app.css)"
+          echo "GET ${css_path} -> HTTP ${css_code} (${css_bytes} bytes)"
+          test "${css_code}" = "200"
+          test "${css_bytes}" -gt 0
+
+          not_found_code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:3000/does-not-exist")"
+          echo "GET /does-not-exist -> HTTP ${not_found_code}"
+          test "${not_found_code}" = "404"
+
+      - name: Install Trivy v0.70.0 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-64bit.tar.gz"
+          echo "8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9  /tmp/trivy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          chmod +x /tmp/trivy
+
+      - name: Scan final hardened image with Trivy
+        run: /tmp/trivy image --severity HIGH,CRITICAL --exit-code 1 --no-progress lscs-mls-web:ci
